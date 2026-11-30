@@ -237,6 +237,10 @@ class MainActivity : AppCompatActivity() {
     private var dailyCount = -1
     private var dailyTarget = 3
 
+    // Forex insights cards on the Home tab (market clock, checklist, currency strength, risk planner)
+    private var lastNews: JSONArray? = null
+    private val insights by lazy { ForexInsights(this, sharedPrefs) { renderHome() } }
+
     /** Where a signal is in its life: forming → waiting for entry → live → closed. */
     private enum class Phase { WATCH, WAITING, ACTIVE, WIN, LOSS, CLOSED }
 
@@ -1705,6 +1709,9 @@ class MainActivity : AppCompatActivity() {
             item.setOnClickListener { openChartFor(sym, dir, entry, sl, tps, tf) }
             opp.addView(item)
         }
+
+        // ---- Forex insights: clock, checklist, strength, risk planner ----
+        insights.addTo(homeCards, lastPrices, accountBalance, riskPercent, lastNews, dailyCount, dailyTarget)
     }
 
     // ---------------- helpers ----------------
@@ -1747,6 +1754,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderNews(json: JSONObject) {
         val news = json.optJSONArray("news")
+        lastNews = news
         newsContainer.removeAllViews()
         if (news == null) { tvNewsStatus.text = "No news data from the backend yet."; return }
         if (news.length() == 0) { tvNewsStatus.text = "No news items returned."; return }
@@ -2042,4 +2050,3 @@ class MainActivity : AppCompatActivity() {
 
     private fun scrollChatToBottom() { chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) } }
 }
- 
