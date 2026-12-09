@@ -237,10 +237,6 @@ class MainActivity : AppCompatActivity() {
     private var dailyCount = -1
     private var dailyTarget = 3
 
-    // Forex insights cards on the Home tab (market clock, checklist, currency strength, risk planner)
-    private var lastNews: JSONArray? = null
-    private val insights by lazy { ForexInsights(this, sharedPrefs) { renderHome() } }
-
     /** Where a signal is in its life: forming → waiting for entry → live → closed. */
     private enum class Phase { WATCH, WAITING, ACTIVE, WIN, LOSS, CLOSED }
 
@@ -266,6 +262,7 @@ class MainActivity : AppCompatActivity() {
             fetchLive()
             pollCount++
             if (pollCount % 60 == 1) syncBrain()   // about every 10 minutes
+            if (pollCount % 3 == 1) fetchMarket()  // sessions, activity, rankings: about every 30 seconds
             if (pollCount % 6 == 0 && chartSection.visibility == View.VISIBLE) loadChart()
             handler.postDelayed(this, POLL_MS)
         }
@@ -461,6 +458,7 @@ class MainActivity : AppCompatActivity() {
             polling = true
             handler.removeCallbacks(pollRunnable); handler.post(pollRunnable)
         }
+        handler.removeCallbacks(clockRunnable); handler.post(clockRunnable)   // live Kenya-time clock
     }
 
     override fun onPause() {
@@ -1466,6 +1464,27 @@ class MainActivity : AppCompatActivity() {
             card.addView(row2)
         }
 
+        // session, market condition, news risk, expiry and the technical explanation (all from the engine)
+        val sName = s.str("session_name"); val mCond = s.str("market_condition")
+        if (sName.isNotEmpty() || mCond.isNotEmpty()) {
+            val ctxRow = row().apply { setPadding(0, dp(8), 0, 0) }
+            ctxRow.addView(priceBox("Session", sName.ifEmpty { "—" }, SOFT, 1f))
+            ctxRow.addView(priceBox("Market", mCond.ifEmpty { "—" }, SOFT, 1f))
+            val nrObj = s.optJSONObject("news_risk")
+            val nLevel = nrObj?.optString("level", "CLEAR") ?: "CLEAR"
+            ctxRow.addView(priceBox("News risk", nLevel, if (nLevel == "HIGH") RED else if (nLevel == "WATCH") AMBER else GREEN, 1f))
+            card.addView(ctxRow)
+            val nrText = nrObj?.optString("text", "") ?: ""
+            if (nLevel != "CLEAR" && nrText.isNotEmpty()) card.addView(makeText("News: $nrText", 10f, AMBER).apply { setPadding(0, dp(4), 0, 0) })
+            val validUntil = s.str("valid_until")
+            if (isPending && validUntil.isNotEmpty()) card.addView(makeText("Signal expires: ${formatEat(validUntil)}", 10f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+        }
+        val explArr = s.optJSONArray("explanation")
+        if (explArr != null && explArr.length() > 0) {
+            card.addView(makeText("Why", 10f, MUTED, true).apply { setPadding(0, dp(10), 0, dp(2)) })
+            for (k2 in 0 until minOf(explArr.length(), 7)) card.addView(makeText("• " + explArr.optString(k2), 10f, SOFT).apply { setPadding(0, dp(1), 0, dp(1)) })
+        }
+
         if (isPending && phase != Phase.WATCH) {
             val lotRow = row().apply { setPadding(0, dp(8), 0, 0) }
             lotRow.addView(priceBox(if (halfRisk) "Est. lot size (half risk)" else "Est. lot size", lotSizeStr, AMBER, 1f))
@@ -1587,6 +1606,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderHome() {
         homeCards.removeAllViews()
+        renderMarketCards()
 
         // ---- Account (manual entry only; no broker connected) ----
         val acc = homeCard("ACCOUNT")
@@ -1709,9 +1729,6 @@ class MainActivity : AppCompatActivity() {
             item.setOnClickListener { openChartFor(sym, dir, entry, sl, tps, tf) }
             opp.addView(item)
         }
-
-        // ---- Forex insights: clock, checklist, strength, risk planner ----
-        insights.addTo(homeCards, lastPrices, accountBalance, riskPercent, lastNews, dailyCount, dailyTarget)
     }
 
     // ---------------- helpers ----------------
@@ -1754,11 +1771,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderNews(json: JSONObject) {
         val news = json.optJSONArray("news")
-        lastNews = news
         newsContainer.removeAllViews()
         if (news == null) { tvNewsStatus.text = "No news data from the backend yet."; return }
         if (news.length() == 0) { tvNewsStatus.text = "No news items returned."; return }
-        tvNewsStatus.text = "News (as provided by backend):"
+        tvNewsStatus.text = "Economic calendar · Kenya time (EAT)"
         for (i in 0 until news.length()) {
             val n = news.optJSONObject(i) ?: continue
             val title = n.str("title").ifEmpty { n.str("event") }
@@ -1768,11 +1784,30 @@ class MainActivity : AppCompatActivity() {
             val box = col(); box.setPadding(0, dp(8), 0, dp(4))
             box.addView(makeText(title, 13f, Color.WHITE, true))
             if (parts.isNotEmpty()) box.addView(makeText(parts.joinToString(" · "), 11f, MUTED))
+            val cat = n.str("category_label")
+            val prev = n.str("previous"); val fc = n.str("forecast"); val actual = n.str("actual")
+            if (cat.isNotEmpty() || prev.isNotEmpty() || fc.isNotEmpty() || actual.isNotEmpty()) {
+                box.addView(makeText((if (cat.isNotEmpty()) "$cat · " else "") +
+                    "Previous ${prev.ifEmpty { "—" }} · Forecast ${fc.ifEmpty { "—" }} · Actual ${actual.ifEmpty { "—" }}", 10f, SOFT))
+            }
+            val minsUntil = if (n.isNull("minutes_until")) null else n.optInt("minutes_until")
+            if (minsUntil != null && minsUntil in 0..60) box.addView(makeText("⚠ Due in $minsUntil min: dangerous volatility possible", 10f, AMBER, true))
             newsContainer.addView(box)
         }
     }
 
     private fun updateSessionPanel() {
+        val mk = marketJson
+        if (mk != null) {
+            val names = ArrayList<String>()
+            val ss = mk.optJSONArray("sessions")
+            if (ss != null) for (i in 0 until ss.length()) { val x = ss.getJSONObject(i); if (x.optBoolean("active", false)) names.add(x.optString("name")) }
+            val closedNow = mk.optBoolean("closed", false)
+            sessionShort = if (closedNow) "Closed" else if (names.isEmpty()) "Quiet" else names.joinToString(" · ")
+            tvSessionShort.text = if (closedNow) "Market closed" else sessionShort
+            tvSession.text = mk.optString("headline") + "\nKenya time: " + (mk.optJSONObject("eat")?.optString("clock") ?: "—") + " EAT"
+            return
+        }
         val now = System.currentTimeMillis()
         fun cal(tz: String): Calendar = Calendar.getInstance(TimeZone.getTimeZone(tz)).also { it.timeInMillis = now }
         val utc = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(now))
@@ -1828,6 +1863,210 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { null }
     }
 
+    // ---------------- Market dashboard: sessions (Kenya time), activity, dead zone, rankings ----------------
+
+    private var marketJson: JSONObject? = null
+    private var tvClockMain: TextView? = null
+    private var tvClockDate: TextView? = null
+    private val eatClockFmt by lazy { SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("Africa/Nairobi") } }
+    private val eatDateFmt by lazy { SimpleDateFormat("EEE dd MMM yyyy", Locale.US).apply { timeZone = TimeZone.getTimeZone("Africa/Nairobi") } }
+    private val eatShortFmt by lazy { SimpleDateFormat("dd MMM HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("Africa/Nairobi") } }
+
+    /** Ticks the Kenya-time clock every second while the app is open. */
+    private val clockRunnable = object : Runnable {
+        override fun run() {
+            val d = Date()
+            tvClockMain?.text = eatClockFmt.format(d) + " EAT"
+            tvClockDate?.text = eatDateFmt.format(d)
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun formatEat(iso: String): String {
+        val d = parseIso(iso) ?: return iso
+        return eatShortFmt.format(d) + " EAT"
+    }
+
+    private fun conditionColor(key: String): Int = when (key) {
+        "DEAD_ZONE" -> RED
+        "LOW_ACTIVITY" -> AMBER
+        "NORMAL" -> GREEN
+        "HIGH_ACTIVITY" -> BLUE
+        "NEWS_VOLATILITY" -> Color.parseColor("#FFD54F")
+        else -> MUTED
+    }
+
+    private fun fetchMarket() {
+        thread {
+            try {
+                val r = httpGet("/api/market")
+                if (r.first in 200..299) {
+                    val j = JSONObject(r.second)
+                    if (j.optBoolean("ok", false)) runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        marketJson = j
+                        updateSessionPanel()
+                        if (homeSection.visibility == View.VISIBLE) renderHome()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun noticeBox(text: String, color: Int): TextView =
+        makeText(text, 12f, color, true).apply {
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundedBg(ColorUtils.setAlphaComponent(color, 0x22), dpf(10f), ColorUtils.setAlphaComponent(color, 0x88))
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).also { it.topMargin = dp(8) }
+        }
+
+    private fun renderMarketCards() {
+        val m = marketJson
+        val closed = m?.optBoolean("closed", false) ?: false
+
+        // ---- 1. MARKET CLOCK: Kenya time, four sessions, overlap, upcoming sessions ----
+        val clock = homeCard("MARKET CLOCK · KENYA TIME (EAT)")
+        val nowDate = Date()
+        val big = makeText(eatClockFmt.format(nowDate) + " EAT", 30f, Color.WHITE, true)
+        val dateLine = makeText(eatDateFmt.format(nowDate), 12f, MUTED)
+        tvClockMain = big; tvClockDate = dateLine
+        clock.addView(big); clock.addView(dateLine)
+        if (m == null) {
+            clock.addView(makeText("Loading sessions from the server…", 12f, SOFT).apply { setPadding(0, dp(8), 0, 0) })
+        } else {
+            clock.addView(makeText(m.optString("headline", ""), 15f, if (closed) RED else PURPLE_L, true).apply { setPadding(0, dp(8), 0, dp(6)) })
+            val sessions = m.optJSONArray("sessions")
+            if (sessions != null) for (i in 0 until sessions.length()) {
+                val sx = sessions.getJSONObject(i)
+                val on = sx.optBoolean("active", false)
+                val line = row().apply { setPadding(0, dp(4), 0, dp(4)); gravity = Gravity.CENTER_VERTICAL }
+                line.addView(makeText(if (on) "●" else "○", 14f, if (on) GREEN else MUTED, true).apply { setPadding(0, 0, dp(10), 0) })
+                val box = col().apply { layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f) }
+                box.addView(makeText(sx.optString("name"), 13f, Color.WHITE, true))
+                val detail = if (on) "Open since ${sx.optString("opened_label")} · closes ${sx.optString("closes_label")}" else "Opens ${sx.optString("opens_label")}"
+                box.addView(makeText(detail, 10f, MUTED))
+                line.addView(box)
+                clock.addView(line)
+            }
+            val ov = m.optJSONObject("overlap")
+            if (ov != null) {
+                clock.addView(noticeBox("🔥 ${ov.optString("name")} · until ${ov.optString("end_label")}\n${ov.optString("note")}", GREEN))
+            } else if (!closed) {
+                val overlaps = m.optJSONArray("overlaps")
+                var nextName = ""; var nextAt = ""; var best = Int.MAX_VALUE
+                if (overlaps != null) for (i in 0 until overlaps.length()) {
+                    val o = overlaps.getJSONObject(i)
+                    if (o.isNull("minutes_to_start")) continue
+                    val mins = o.optInt("minutes_to_start", Int.MAX_VALUE)
+                    if (mins < best) { best = mins; nextName = o.optString("name"); nextAt = o.optString("start_label") }
+                }
+                if (nextName.isNotEmpty()) clock.addView(makeText("Next overlap: $nextName at $nextAt", 11f, SOFT).apply { setPadding(0, dp(6), 0, 0) })
+            }
+            if (closed) clock.addView(noticeBox("⛔ Forex market closed. Reopens ${m.optString("next_market_open_label")}", RED))
+            val pri = m.optJSONArray("priority_pairs")
+            if (pri != null && pri.length() > 0 && !closed) {
+                val names = ArrayList<String>()
+                for (i in 0 until pri.length()) names.add(pri.optString(i))
+                clock.addView(makeText("Priority pairs now: ${names.joinToString(", ")} (extra attention only; every pair is still analysed)", 10f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+            }
+            val warn = m.optJSONObject("warning")
+            if (warn != null && warn.optBoolean("active", false)) clock.addView(noticeBox("⚠ ${warn.optString("text")}", AMBER))
+        }
+
+        // ---- 2. MARKET ACTIVITY: five conditions, Dead Zone warning, scanner status ----
+        val act = homeCard("MARKET ACTIVITY")
+        val mc = m?.optJSONObject("market")
+        if (m == null) act.addView(makeText("Waiting for the first market reading…", 12f, SOFT))
+        else if (closed) act.addView(makeText("The market is closed, so there is nothing to measure.", 12f, SOFT))
+        else if (mc == null) act.addView(makeText("No reading yet. It is recorded when each new 15-minute candle arrives.", 12f, SOFT))
+        else {
+            val key = mc.optString("condition")
+            val condCol = conditionColor(key)
+            act.addView(makeText("  ${mc.optString("label")}  ", 17f, Color.BLACK, true).apply {
+                background = roundedBg(condCol, dpf(10f)); setPadding(dp(12), dp(6), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            })
+            act.addView(makeText(mc.optString("advice"), 12f, SOFT).apply { setPadding(0, dp(6), 0, 0) })
+            if (key == "DEAD_ZONE") act.addView(noticeBox("DEAD ZONE DETECTED\nWeak signals are stopped. Wait for better conditions. Scanning resumes automatically when the market wakes up.", RED))
+            val reasons = mc.optJSONArray("reasons")
+            if (reasons != null) for (i in 0 until minOf(reasons.length(), 3)) act.addView(makeText("• " + reasons.optString(i), 11f, MUTED).apply { setPadding(0, dp(3), 0, 0) })
+            val pairs = m.optJSONObject("pairs")
+            if (pairs != null) {
+                val list = col().apply { setPadding(0, dp(8), 0, 0) }
+                val keys = pairs.keys()
+                while (keys.hasNext()) {
+                    val sym = keys.next()
+                    val p = pairs.getJSONObject(sym)
+                    val line = row().apply { setPadding(0, dp(2), 0, dp(2)) }
+                    line.addView(makeText("● ", 12f, conditionColor(p.optString("condition")), true))
+                    line.addView(makeText(sym, 12f, Color.WHITE, true).apply { layoutParams = LinearLayout.LayoutParams(dp(78), WRAP) })
+                    line.addView(makeText(p.optString("label"), 11f, MUTED))
+                    list.addView(line)
+                }
+                act.addView(list)
+            }
+        }
+        val scan = m?.optJSONObject("scan")
+        if (scan != null) {
+            val at = scan.optString("at")
+            act.addView(makeText("Scanner: ${scan.optString("status")}" + (if (at.isNotEmpty()) " · last run ${formatEat(at)}" else "") +
+                (if (!scan.isNull("reason")) "\n${scan.optString("reason")}" else ""), 10f, MUTED).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        act.addView(makeText("Measured from real candles (volatility, range, trend efficiency, tick volume). Spread is not measured: the data feed has no bid/ask.", 9f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+
+        // ---- 3. PAIR RANKINGS and the best valid opportunity ----
+        val rk = homeCard("PAIR RANKINGS")
+        val ranking = m?.optJSONArray("ranking")
+        val bestObj = m?.optJSONObject("best")
+        if (bestObj != null) {
+            val dirCol = if (bestObj.optString("direction") == "BUY") GREEN else RED
+            rk.addView(noticeBox("BEST OPPORTUNITY\n${bestObj.optString("symbol")} ${bestObj.optString("direction")} · ${bestObj.optString("timeframe")} · ${bestObj.optInt("rank")} pts · up to 1:${bestObj.optDouble("rr", 0.0)}", dirCol))
+        } else {
+            rk.addView(noticeBox(m?.optString("no_trade_text", "NO TRADE — WAITING FOR A VALID SETUP.") ?: "NO TRADE — WAITING FOR A VALID SETUP.", PURPLE_L))
+        }
+        if (ranking != null) for (i in 0 until minOf(ranking.length(), 8)) {
+            val r = ranking.getJSONObject(i)
+            val status = when (r.optString("status")) { "SETUP_FOUND" -> "${r.optString("direction")} signal"; "SETUP_FORMING" -> "forming"; else -> "no setup" }
+            val line = row().apply { setPadding(0, dp(5), 0, dp(5)); gravity = Gravity.CENTER_VERTICAL }
+            line.addView(makeText("${i + 1}", 12f, MUTED, true).apply { layoutParams = LinearLayout.LayoutParams(dp(22), WRAP) })
+            line.addView(makeText(r.optString("symbol"), 13f, Color.WHITE, true).apply { layoutParams = LinearLayout.LayoutParams(dp(82), WRAP) })
+            val mid = col().apply { layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f) }
+            mid.addView(makeText(status, 12f, if (r.optInt("tier") == 2) GREEN else if (r.optInt("tier") == 1) PURPLE_L else MUTED, true))
+            mid.addView(makeText(r.optString("conditionLabel", ""), 9f, MUTED))
+            line.addView(mid)
+            line.addView(makeText("${r.optInt("rank")} pts", 12f, Color.WHITE, true))
+            rk.addView(line)
+        }
+        rk.addView(makeText("Ranked by setup quality, risk/reward, trend strength, liquidity and volatility, a small session bonus and news risk. A session never lifts a weak setup above a stronger one.", 9f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+
+        // ---- 4. MARKET TREND OVERVIEW ----
+        val trendCard = homeCard("MARKET TREND OVERVIEW")
+        val pairs2 = m?.optJSONObject("pairs")
+        if (pairs2 == null || pairs2.length() == 0) {
+            trendCard.addView(makeText("No trend data yet.", 12f, SOFT))
+        } else {
+            var up = 0; var down = 0; var flat = 0
+            val labels = col()
+            val keys2 = pairs2.keys()
+            while (keys2.hasNext()) {
+                val sym = keys2.next()
+                val p = pairs2.getJSONObject(sym)
+                val t = p.optString("trend")
+                val htf = p.optString("htf")
+                val arrow = when (t) { "bullish" -> "▲"; "bearish" -> "▼"; else -> "▬" }
+                when (t) { "bullish" -> up++; "bearish" -> down++; else -> flat++ }
+                val tc = when (t) { "bullish" -> GREEN; "bearish" -> RED; else -> MUTED }
+                val line = row().apply { setPadding(0, dp(2), 0, dp(2)) }
+                line.addView(makeText("$arrow ", 12f, tc, true))
+                line.addView(makeText(sym, 12f, Color.WHITE, true).apply { layoutParams = LinearLayout.LayoutParams(dp(78), WRAP) })
+                line.addView(makeText(if (t.isEmpty()) "—" else t + (if (htf.isNotEmpty() && htf != "null") " · higher timeframe $htf" else ""), 11f, MUTED))
+                labels.addView(line)
+            }
+            trendCard.addView(makeText("$up bullish · $down bearish · $flat unclear", 13f, Color.WHITE, true).apply { setPadding(0, 0, 0, dp(6)) })
+            trendCard.addView(labels)
+        }
+    }
+
     // ---------------- Bigger chat + marked chart pictures ----------------
 
     // The last few messages are sent with each question so follow-ups ("what about 4 hour?") make sense.
@@ -1852,201 +2091,4 @@ class MainActivity : AppCompatActivity() {
             chatPanel.visibility = View.VISIBLE
             val lp = chatPanel.layoutParams
             if (lp is LinearLayout.LayoutParams) { lp.height = 0; lp.weight = 1f }
-            else if (lp != null) lp.height = (resources.displayMetrics.heightPixels * 0.7).toInt()
-            if (lp != null) chatPanel.layoutParams = lp
-            val slp = chatScroll.layoutParams
-            if (slp is LinearLayout.LayoutParams) { slp.height = 0; slp.weight = 1f; chatScroll.layoutParams = slp }
-            navChat.setTextColor(PURPLE_L)
-            scrollChatToBottom()
-        } else {
-            chatPanel.visibility = View.GONE
-            scrollMain.visibility = savedScrollVis
-            chartSection.visibility = savedChartVis
-            navChat.setTextColor(MUTED)
-        }
-    }
-
-    private fun addImageButton(path: String) {
-        val b = makeText("🖼  Open marked chart", 14f, Color.WHITE, true).apply {
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = roundedBg(ColorUtils.setAlphaComponent(PURPLE, 0x55), dpf(14f), PURPLE)
-            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).also { it.gravity = Gravity.START; it.bottomMargin = dp(8) }
-        }
-        applyBounce(b)
-        b.setOnClickListener { showImageDialog(path) }
-        chatContainer.addView(b)
-        scrollChatToBottom()
-    }
-
-    /** Full-screen viewer for the explained trade picture. Pinch to zoom. */
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun showImageDialog(path: String) {
-        val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val frame = FrameLayout(this).apply { setBackgroundColor(BG) }
-        val wv = WebView(this).apply {
-            setBackgroundColor(BG)
-            settings.setSupportZoom(true)
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-        }
-        val loader = ProgressBar(this)
-        val note = makeText("Drawing the chart…", 13f, SOFT).apply {
-            gravity = Gravity.CENTER; setPadding(dp(22), dp(70), dp(22), dp(20))
-        }
-        val close = makeText("✕", 22f, Color.WHITE, true).apply {
-            setPadding(dp(18), dp(10), dp(18), dp(10))
-            background = roundedBg(ColorUtils.setAlphaComponent(Color.BLACK, 0xAA), dpf(20f))
-            setOnClickListener { dialog.dismiss() }
-        }
-        frame.addView(wv, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(loader, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
-        frame.addView(note, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
-        frame.addView(close, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).also { it.topMargin = dp(36); it.marginEnd = dp(12) })
-        dialog.setContentView(frame)
-        dialog.setOnDismissListener { try { wv.destroy() } catch (_: Exception) {} }
-        dialog.show()
-
-        thread {
-            var body = ""
-            var err: String? = null
-            try {
-                val r = httpGet(path, 30000)
-                if (r.first in 200..299 && r.second.trimStart().startsWith("<svg")) body = r.second
-                else err = "Couldn't draw the chart (HTTP ${r.first}). ${r.second.take(160)}"
-            } catch (e: Exception) { err = e.message ?: "Network error" }
-            runOnUiThread {
-                loader.visibility = View.GONE
-                if (!dialog.isShowing) return@runOnUiThread
-                if (err != null) { note.text = err; note.setTextColor(AMBER) }
-                else {
-                    note.visibility = View.GONE
-                    val html = "<html><head><meta name='viewport' content='width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=6, user-scalable=yes'></head>" +
-                        "<body style='margin:0;background:#0B0E14'>$body</body></html>"
-                    wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-                }
-            }
-        }
-    }
-
-    // ---------------- AI chat ----------------
-
-    private fun buildChatQuick() {
-        val items = listOf(
-            "Analyse XAUUSD", "Scan All Markets", "Find High-Quality Setups",
-            "Explain Latest Signal", "Show Trade Chart", "Analyse Market Structure", "Review Performance"
-        )
-        for (label in items) {
-            val c = makeText(label, 11f, Color.WHITE, true).apply {
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                background = roundedBg(ColorUtils.setAlphaComponent(PURPLE, 0x40), dpf(14f), PURPLE)
-                layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).also { it.marginEnd = dp(6) }
-            }
-            applyBounce(c)
-            c.setOnClickListener {
-                val prompt = quickPrompt(label)
-                if (prompt != null) sendChat(prompt)
-                else addBubble("There is no active signal to explain right now.", isUser = false)
-            }
-            chatQuick.addView(c)
-        }
-    }
-
-    private fun quickPrompt(label: String): String? = when (label) {
-        "Analyse XAUUSD" ->
-            "Analyse XAUUSD with Smart Money Concepts on M15 with H1/H4 context: structure, key levels, and whether a trade is justified. Say NO TRADE if conditions are poor."
-        "Scan All Markets" ->
-            "Scan XAUUSD, EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF and NZDUSD. Rank them by setup quality and say NO TRADE where conditions are poor."
-        "Find High-Quality Setups" ->
-            "List only high-quality SMC setups right now with entry, stop loss, take profits and reasons. If there are none, say so."
-        "Explain Latest Signal" -> latestSignalPrompt()
-        "Show Trade Chart" -> "Show me the marked chart of the latest trade with explanations."
-        "Analyse Market Structure" ->
-            "Analyse the current market structure (BOS, CHoCH, liquidity, order blocks) for $selectedSymbol on ${TF_LABELS[selectedTf] ?: selectedTf}."
-        "Review Performance" ->
-            "Review my signal performance: ${tvCompletedCount.text} closed, ${tvWins.text} wins, ${tvLosses.text} losses, total pips ${tvTotalPips.text}. ${tvWinRate.text}. Point out weaknesses and what to improve. Do not invent numbers."
-        else -> null
-    }
-
-    private fun latestSignalPrompt(): String? {
-        val o = allPending.optJSONObject(0) ?: return null
-        val sym = o.str("symbol").uppercase(Locale.US)
-        val dir = o.str("direction").uppercase(Locale.US)
-        val tf = o.str("timeframe")
-        val tps = o.tps().joinToString(", ") { formatPrice(sym, it) }
-        val state = when (phaseOf(o, true)) {
-            Phase.WATCH -> "watchlist (still forming, not entered)"
-            Phase.WAITING -> "waiting for entry"
-            else -> "active trade"
-        }
-        return "Explain this signal and its risks in plain language: $sym $dir $tf ($state), entry ${formatPrice(sym, o.num("entry"))}, " +
-            "stop loss ${formatPrice(sym, slOf(o))}, take profits $tps."
-    }
-
-    private fun sendChat(override: String? = null) {
-        val text = (override ?: etInput.text.toString()).trim()
-        if (text.isEmpty()) return
-        if (override == null) etInput.setText("")
-        setChatOpen(true)
-        addBubble(text, isUser = true)
-        val typing = addBubble("SKY AI is thinking…", isUser = false)
-        btnSend.isEnabled = false
-
-        val histJson = JSONArray()
-        for ((role, content) in chatHistory.takeLast(8)) histJson.put(JSONObject().put("role", role).put("content", content.take(600)))
-
-        thread {
-            val reply: String = try {
-                val c = URL("$BACKEND_BASE/chat").openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.connectTimeout = 15000; c.readTimeout = 60000; c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                if (BRAIN_KEY.isNotEmpty()) c.setRequestProperty("X-Sky-Key", BRAIN_KEY)
-                c.outputStream.use { it.write(JSONObject().put("message", text).put("history", histJson).toString().toByteArray(Charsets.UTF_8)) }
-                val code = c.responseCode
-                val s = if (code in 200..299) c.inputStream else c.errorStream
-                val body = s?.bufferedReader()?.use { it.readText() } ?: ""
-                c.disconnect()
-                if (code in 200..299) extractReply(body) else "Server Error: $code"
-            } catch (e: Exception) { offlineBrainReply() ?: "Network Error: ${e.message}" }
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                val marker = Regex("\\[\\[IMAGE:(.+?)\\]\\]").find(reply)
-                val shown = if (marker != null) reply.replace(marker.value, "").trim() else reply
-                typing.text = shown
-                chatHistory.add("user" to text)
-                chatHistory.add("assistant" to shown)
-                while (chatHistory.size > 12) chatHistory.removeAt(0)
-                btnSend.isEnabled = true
-                if (marker != null) addImageButton(marker.groupValues[1])
-                scrollChatToBottom()
-            }
-        }
-    }
-
-    private fun extractReply(body: String): String {
-        if (body.isBlank()) return "(empty reply)"
-        return try {
-            val j = JSONObject(body)
-            val keys = listOf("reply", "response", "text", "message", "answer", "content", "output")
-            for (k in keys) { val v = j.optString(k, ""); if (v.isNotBlank() && v != "null") return v }
-            body
-        } catch (_: Exception) { body }
-    }
-
-    private fun addBubble(text: String, isUser: Boolean): TextView {
-        val tv = makeText(text, 14f, if (isUser) Color.BLACK else Color.WHITE)
-        tv.setPadding(dp(14), dp(10), dp(14), dp(10))
-        tv.maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
-        if (isUser) tv.background = roundedBg(GREEN, dpf(16f))
-        else { tv.background = roundedBg(Color.parseColor("#262626"), dpf(16f), STROKE); tv.setTextIsSelectable(true) }
-        tv.layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).also {
-            it.gravity = if (isUser) Gravity.END else Gravity.START; it.bottomMargin = dp(8)
-        }
-        chatContainer.addView(tv); scrollChatToBottom()
-        return tv
-    }
-
-    private fun scrollChatToBottom() { chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) } }
-}
+            else if (lp != null) lp.height = (resources.displayMetrics.heightPixels * 0.7).toI
