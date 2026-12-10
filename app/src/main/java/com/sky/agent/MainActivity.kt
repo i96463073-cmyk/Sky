@@ -48,7 +48,6 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import com.sky.agent.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -174,7 +173,6 @@ class MainActivity : AppCompatActivity() {
     // Leave it empty and the brain still answers questions, but will refuse to change its memory.
     private val BRAIN_KEY = ""
 
-    // Prices only refresh about once a minute on the backend, so polling every 1.5s just burns requests.
     private val POLL_MS = 10_000L
     private val DAY_MS = 86_400_000L
 
@@ -228,16 +226,13 @@ class MainActivity : AppCompatActivity() {
     private var activeTrade: JSONObject? = null
     private var activeTradeSym = ""
 
-    // Manually entered by the user. -1 means "not set" (nothing is invented).
     private var accountBalance = -1.0
     private var riskPercent = 1.0
     private var sessionShort = "—"
 
-    // "Signals today" counter from the backend (-1 = not received yet)
     private var dailyCount = -1
     private var dailyTarget = 3
 
-    /** Where a signal is in its life: forming → waiting for entry → live → closed. */
     private enum class Phase { WATCH, WAITING, ACTIVE, WIN, LOSS, CLOSED }
 
     private class LivePip(
@@ -261,8 +256,8 @@ class MainActivity : AppCompatActivity() {
             if (!polling) return
             fetchLive()
             pollCount++
-            if (pollCount % 60 == 1) syncBrain()   // about every 10 minutes
-            if (pollCount % 3 == 1) fetchMarket()  // sessions, activity, rankings: about every 30 seconds
+            if (pollCount % 60 == 1) syncBrain()
+            if (pollCount % 3 == 1) fetchMarket()
             if (pollCount % 6 == 0 && chartSection.visibility == View.VISIBLE) loadChart()
             handler.postDelayed(this, POLL_MS)
         }
@@ -314,9 +309,7 @@ class MainActivity : AppCompatActivity() {
         navSignals.setOnClickListener { showTab(Tab.SIGNALS) }
         navCharts.setOnClickListener { showTab(Tab.CHART) }
         navHistory.setOnClickListener { showTab(Tab.HISTORY) }
-        navChat.setOnClickListener {
-            setChatOpen(!chatOpen)
-        }
+        navChat.setOnClickListener { setChatOpen(!chatOpen) }
 
         addEmptyText(pendingContainer, "Connecting to backend…")
         addEmptyText(completedContainer, "Connecting to backend…")
@@ -373,7 +366,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // Approximate USD value of one pip for one standard lot, using the entry price for USD-base pairs.
     private fun pipValuePerLot(sym: String, price: Double): Double {
         val ps = pipSize(sym)
         val contract = if (sym.contains("XAU")) 100.0 else 100000.0
@@ -384,7 +376,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** riskScale = 0.5 for B-grade (relaxed tier) setups, which should be traded at half risk. */
     private fun calculateLotSize(symbol: String, entry: Double, sl: Double, riskScale: Double = 1.0): String {
         if (accountBalance <= 0) return "Set balance ⚙"
         if (entry.isNaN() || sl.isNaN() || entry == 0.0 || sl == 0.0) return "—"
@@ -458,7 +449,7 @@ class MainActivity : AppCompatActivity() {
             polling = true
             handler.removeCallbacks(pollRunnable); handler.post(pollRunnable)
         }
-        handler.removeCallbacks(clockRunnable); handler.post(clockRunnable)   // live Kenya-time clock
+        handler.removeCallbacks(clockRunnable); handler.post(clockRunnable)
     }
 
     override fun onPause() {
@@ -640,19 +631,12 @@ class MainActivity : AppCompatActivity() {
         return out
     }
 
-    // ---------------- TRADE PHASE ----------------
-
-    /**
-     * Works out where a signal is in its life.
-     * Uses the backend fields `watch`, `entered` and `entryStatus`; older records
-     * without them fall back to entryStatus only.
-     */
     private fun phaseOf(s: JSONObject, isPending: Boolean): Phase {
         if (!isPending) {
             return when (s.str("result").uppercase(Locale.US)) {
                 "WIN" -> Phase.WIN
                 "LOSS" -> Phase.LOSS
-                else -> Phase.CLOSED   // includes BREAKEVEN
+                else -> Phase.CLOSED
             }
         }
         if (s.optBoolean("watch", false)) return Phase.WATCH
@@ -725,7 +709,6 @@ class MainActivity : AppCompatActivity() {
         }
         if (entry.isNaN()) return null
 
-        // Realized R already accounts for partial closes and breakeven, so convert it to pips.
         val rMultiple = s.num("r_multiple")
         val slPx = slOf(s)
         if (!rMultiple.isNaN() && !slPx.isNaN()) {
@@ -751,7 +734,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Refreshes live numbers on cards: distance-to-entry for waiting trades, floating pips for active ones. */
     private fun refreshLivePips() {
         for (p in livePips) {
             val px = lastPrices[p.sym]
@@ -762,7 +744,6 @@ class MainActivity : AppCompatActivity() {
             val totalRisk = abs(pipsOf(p.sym, p.dir, p.entry, p.sl))
 
             if (p.phase == Phase.WAITING) {
-                // Positive = price still on the "far" side of the entry, negative = already touched/crossed.
                 val away = pipsOf(p.sym, p.dir, p.entry, px)
                 p.tv.setTextColor(AMBER)
                 p.sub.text = "pips to entry"
@@ -1099,7 +1080,6 @@ class MainActivity : AppCompatActivity() {
             try {
                 val s = URLEncoder.encode(symbol, "UTF-8")
                 val tf = URLEncoder.encode(timeframe, "UTF-8")
-                // /api/chart is public; /test-signal can be locked with ADMIN_KEY without breaking the app.
                 val endpoint = "$SIGNAL_WORKER_BASE/api/chart?symbol=$s&timeframe=$tf"
                 connection = URL(endpoint).openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
@@ -1132,7 +1112,6 @@ class MainActivity : AppCompatActivity() {
         if (sig == lastSignalsSig) return
         lastSignalsSig = sig
 
-        // Hide stale watchlist / unfilled setups after 12h. Live trades are never hidden.
         val validPending = JSONArray()
         val now = System.currentTimeMillis()
         for (i in 0 until pending.length()) {
@@ -1145,7 +1124,6 @@ class MainActivity : AppCompatActivity() {
             validPending.put(o)
         }
 
-        // Alert when a tradable setup appears or a setup moves to a new phase (e.g. watch → waiting → active).
         val phases = HashMap<String, Phase>()
         for (i in 0 until validPending.length()) {
             val o = validPending.optJSONObject(i) ?: continue
@@ -1215,7 +1193,6 @@ class MainActivity : AppCompatActivity() {
         livePips.clear()
         pendingContainer.removeAllViews(); completedContainer.removeAllViews()
 
-        // Pending signals grouped by phase: live trades first, then waiting, then watchlist.
         val all = (0 until allPending.length()).mapNotNull { allPending.optJSONObject(it) }.filter { passes(it) }
         val groups = listOf(
             Triple(Phase.ACTIVE, "🟢 ACTIVE TRADES", GREEN),
@@ -1317,7 +1294,6 @@ class MainActivity : AppCompatActivity() {
             else -> MUTED
         }
 
-        // B-grade (relaxed tier) setups should be traded at half the normal risk.
         val halfRisk = quality == "B-GRADE" || s.str("tier").uppercase(Locale.US) == "RELAXED"
         val lotSizeStr = calculateLotSize(symbol, entry, sl, if (halfRisk) 0.5 else 1.0)
 
@@ -1329,12 +1305,11 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             cornerRadius = dpf(14f)
             val strokeCol = ColorUtils.setAlphaComponent(if (isPending) pColor else accent, 0x80)
-            if (phase == Phase.WATCH) setStroke(dp(1), strokeCol, dpf(6f), dpf(4f)) // dashed = not a real trade yet
+            if (phase == Phase.WATCH) setStroke(dp(1), strokeCol, dpf(6f), dpf(4f))
             else setStroke(dp(1), strokeCol)
         }
         card.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).also { it.bottomMargin = dp(12) }
 
-        // ---- Phase banner: always tells you exactly what state this signal is in ----
         val banner = col()
         banner.setPadding(dp(10), dp(8), dp(10), dp(8))
         banner.background = roundedBg(ColorUtils.setAlphaComponent(pColor, 0x22), dpf(10f), ColorUtils.setAlphaComponent(pColor, 0x80))
@@ -1464,7 +1439,6 @@ class MainActivity : AppCompatActivity() {
             card.addView(row2)
         }
 
-        // session, market condition, news risk, expiry and the technical explanation (all from the engine)
         val sName = s.str("session_name"); val mCond = s.str("market_condition")
         if (sName.isNotEmpty() || mCond.isNotEmpty()) {
             val ctxRow = row().apply { setPadding(0, dp(8), 0, 0) }
@@ -1491,7 +1465,6 @@ class MainActivity : AppCompatActivity() {
             lotRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 2f) })
             card.addView(lotRow)
         } else if (!isPending) {
-            // History details: closing price, duration and R result, shown only when the backend provides them.
             var exit = Double.NaN
             for (k in listOf("exit_price", "close_price", "closed_price", "exit")) {
                 val v = s.num(k)
@@ -1525,7 +1498,6 @@ class MainActivity : AppCompatActivity() {
                 card.addView(r)
             }
 
-            // Maximums match the engine: 20+20+20+15+5+10+10 = 100
             addBreakdownRow("HTF alignment", breakdown.optInt("htf", 0), 20)
             addBreakdownRow("Liquidity", breakdown.optInt("liquidity", 0), 20)
             addBreakdownRow("Market structure", breakdown.optInt("structure", 0), 20)
@@ -1575,8 +1547,6 @@ class MainActivity : AppCompatActivity() {
         card.animate().alpha(1f).translationX(0f).setStartDelay(index * 50L).setDuration(300).start()
     }
 
-    // ---------------- HOME ----------------
-
     private fun homeCard(title: String): LinearLayout {
         val c = col()
         c.setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -1608,7 +1578,6 @@ class MainActivity : AppCompatActivity() {
         homeCards.removeAllViews()
         renderMarketCards()
 
-        // ---- Account (manual entry only; no broker connected) ----
         val acc = homeCard("ACCOUNT")
         if (accountBalance > 0) {
             val r = row()
@@ -1632,7 +1601,6 @@ class MainActivity : AppCompatActivity() {
         acc.addView(perf)
         acc.addView(makeText("Pips come from closed signal history, after partial closes and breakeven.", 9f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
 
-        // ---- AI intelligence overview ----
         val ai = homeCard("AI INTELLIGENCE")
         val (nActive, nWaiting, nWatch) = phaseCounts(allPending)
         var buys = 0; var sells = 0
@@ -1640,7 +1608,7 @@ class MainActivity : AppCompatActivity() {
         var bestC = -1
         for (i in 0 until allPending.length()) {
             val o = allPending.optJSONObject(i) ?: continue
-            if (phaseOf(o, true) == Phase.WATCH) continue // watchlist isn't tradable, so it doesn't count toward bias or "strongest"
+            if (phaseOf(o, true) == Phase.WATCH) continue
             val dir = o.str("direction").uppercase(Locale.US)
             if (dir == "BUY") buys++ else if (dir == "SELL") sells++
             val c = confOf(o) ?: -1
@@ -1680,7 +1648,6 @@ class MainActivity : AppCompatActivity() {
         ai.addView(line2)
         ai.addView(makeText("Bias counts only tradable setups (active + waiting), not the watchlist. It is not a market forecast.", 9f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
 
-        // ---- Best opportunities (tradable setups only, live trades first) ----
         val opp = homeCard("BEST AI OPPORTUNITIES")
         val list = ArrayList<JSONObject>()
         for (i in 0 until allPending.length()) {
@@ -1730,8 +1697,6 @@ class MainActivity : AppCompatActivity() {
             opp.addView(item)
         }
     }
-
-    // ---------------- helpers ----------------
 
     private fun formatPrice(symbol: String, v: Double): String {
         if (v.isNaN() || v == 0.0 || v.isInfinite()) return "—"
@@ -1829,11 +1794,8 @@ class MainActivity : AppCompatActivity() {
         tvSessionShort.text = sessionShort
     }
 
-    // ---------------- Brain copy on the phone ----------------
-
     private fun brainFile() = File(filesDir, "sky_brain.json")
 
-    /** Saves a copy of what the brain has learned to the phone's private storage. */
     private fun syncBrain() {
         thread {
             try {
@@ -1843,7 +1805,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Used when there is no connection: answers from the saved copy. */
     private fun offlineBrainReply(): String? {
         return try {
             val f = brainFile()
@@ -1863,8 +1824,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { null }
     }
 
-    // ---------------- Market dashboard: sessions (Kenya time), activity, dead zone, rankings ----------------
-
     private var marketJson: JSONObject? = null
     private var tvClockMain: TextView? = null
     private var tvClockDate: TextView? = null
@@ -1872,7 +1831,6 @@ class MainActivity : AppCompatActivity() {
     private val eatDateFmt by lazy { SimpleDateFormat("EEE dd MMM yyyy", Locale.US).apply { timeZone = TimeZone.getTimeZone("Africa/Nairobi") } }
     private val eatShortFmt by lazy { SimpleDateFormat("dd MMM HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("Africa/Nairobi") } }
 
-    /** Ticks the Kenya-time clock every second while the app is open. */
     private val clockRunnable = object : Runnable {
         override fun run() {
             val d = Date()
@@ -1924,7 +1882,6 @@ class MainActivity : AppCompatActivity() {
         val m = marketJson
         val closed = m?.optBoolean("closed", false) ?: false
 
-        // ---- 1. MARKET CLOCK: Kenya time, four sessions, overlap, upcoming sessions ----
         val clock = homeCard("MARKET CLOCK · KENYA TIME (EAT)")
         val nowDate = Date()
         val big = makeText(eatClockFmt.format(nowDate) + " EAT", 30f, Color.WHITE, true)
@@ -1973,7 +1930,6 @@ class MainActivity : AppCompatActivity() {
             if (warn != null && warn.optBoolean("active", false)) clock.addView(noticeBox("⚠ ${warn.optString("text")}", AMBER))
         }
 
-        // ---- 2. MARKET ACTIVITY: five conditions, Dead Zone warning, scanner status ----
         val act = homeCard("MARKET ACTIVITY")
         val mc = m?.optJSONObject("market")
         if (m == null) act.addView(makeText("Waiting for the first market reading…", 12f, SOFT))
@@ -2014,7 +1970,6 @@ class MainActivity : AppCompatActivity() {
         }
         act.addView(makeText("Measured from real candles (volatility, range, trend efficiency, tick volume). Spread is not measured: the data feed has no bid/ask.", 9f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
 
-        // ---- 3. PAIR RANKINGS and the best valid opportunity ----
         val rk = homeCard("PAIR RANKINGS")
         val ranking = m?.optJSONArray("ranking")
         val bestObj = m?.optJSONObject("best")
@@ -2039,7 +1994,6 @@ class MainActivity : AppCompatActivity() {
         }
         rk.addView(makeText("Ranked by setup quality, risk/reward, trend strength, liquidity and volatility, a small session bonus and news risk. A session never lifts a weak setup above a stronger one.", 9f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
 
-        // ---- 4. MARKET TREND OVERVIEW ----
         val trendCard = homeCard("MARKET TREND OVERVIEW")
         val pairs2 = m?.optJSONObject("pairs")
         if (pairs2 == null || pairs2.length() == 0) {
@@ -2069,17 +2023,12 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Bigger chat + marked chart pictures ----------------
 
-    // The last few messages are sent with each question so follow-ups ("what about 4 hour?") make sense.
     private val chatHistory = ArrayList<Pair<String, String>>()
 
     private var chatOpen = false
     private var savedScrollVis = View.VISIBLE
     private var savedChartVis = View.GONE
 
-    /**
-     * Opens the chat as a big panel that fills the whole area under the prices (the Home/Signals/Chart
-     * content is hidden while you chat), or closes it and brings that content back.
-     */
     private fun setChatOpen(open: Boolean) {
         if (open == chatOpen) { if (open) chatPanel.visibility = View.VISIBLE; return }
         chatOpen = open
@@ -2091,4 +2040,145 @@ class MainActivity : AppCompatActivity() {
             chatPanel.visibility = View.VISIBLE
             val lp = chatPanel.layoutParams
             if (lp is LinearLayout.LayoutParams) { lp.height = 0; lp.weight = 1f }
-            else if (lp != null) lp.height = (resources.displayMetrics.heightPixels * 0.7).toI
+            else if (lp != null) lp.height = (resources.displayMetrics.heightPixels * 0.7).toInt()
+            chatPanel.requestLayout()
+            chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        } else {
+            chatPanel.visibility = View.GONE
+            scrollMain.visibility = savedScrollVis
+            chartSection.visibility = savedChartVis
+            hideKeyboard()
+        }
+    }
+
+    private fun hideKeyboard() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.hideSoftInputFromWindow(etInput.windowToken, 0)
+        } catch (_: Exception) {}
+    }
+
+    /** Adds one bubble to the transcript and returns it so callers can update it later (e.g. "…" → answer). */
+    private fun addChatBubble(text: String, isUser: Boolean): TextView {
+        val bubble = makeText(text, 13f, if (isUser) Color.WHITE else SOFT).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            maxWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
+            background = if (isUser)
+                roundedBg(ColorUtils.setAlphaComponent(PURPLE, 0x55), dpf(14f))
+            else
+                roundedBg(Color.parseColor("#1B2130"), dpf(14f), STROKE)
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (isUser) Gravity.END else Gravity.START
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        wrap.addView(bubble, LinearLayout.LayoutParams(WRAP, WRAP))
+        chatContainer.addView(wrap)
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        return bubble
+    }
+
+    private fun buildChatQuick() {
+        val prompts = listOf(
+            "What's the best setup right now?",
+            "Explain the current signal in plain English",
+            "Is this a good time to trade?",
+            "Which pair is strongest today?",
+            "What is the London–New York overlap?"
+        )
+        for (p in prompts) {
+            val chip = makeText(p, 11f, Color.WHITE, true).apply {
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = roundedBg(ColorUtils.setAlphaComponent(PURPLE, 0x40), dpf(14f), PURPLE)
+                layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).also { it.marginEnd = dp(8) }
+            }
+            applyBounce(chip)
+            chip.setOnClickListener {
+                etInput.setText(p)
+                etInput.setSelection(p.length)
+                sendChat()
+            }
+            chatQuick.addView(chip)
+        }
+        addChatBubble(
+            "Hi! I'm SKY AI. I read the same live feed this app shows — ask me about any setup, session or pair. " +
+                "I never invent prices; if I don't know, I'll say so.",
+            false
+        )
+    }
+
+    private fun sendChat() {
+        val q = etInput.text.toString().trim()
+        if (q.isEmpty()) return
+        etInput.setText("")
+        hideKeyboard()
+        addChatBubble(q, true)
+        val pending = addChatBubble("SKY is thinking…", false)
+
+        thread {
+            val answer = askBrain(q)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                pending.text = answer
+                chatHistory.add(q to answer)
+                if (chatHistory.size > 12) chatHistory.subList(0, chatHistory.size - 12).clear()
+                chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    /**
+     * Asks the brain. Sends recent turns for context and includes the brain key only when one is
+     * set (needed for teaching). Falls back to the copy saved on the device on any network error.
+     */
+    private fun askBrain(question: String): String {
+        val context = buildString {
+            for ((u, a) in chatHistory.takeLast(6)) {
+                if (u.isNotBlank()) append("User: ").append(u).append('\n')
+                if (a.isNotBlank()) append("Assistant: ").append(a).append('\n')
+            }
+            append("User: ").append(question)
+        }
+
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(BACKEND_BASE + "/api/chat").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                if (BRAIN_KEY.isNotEmpty()) setRequestProperty("X-Brain-Key", BRAIN_KEY)
+            }
+            val body = JSONObject()
+                .put("message", context)
+                .put("question", question)
+                .toString()
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
+
+            if (code !in 200..299) {
+                val saved = offlineBrainReply()
+                if (saved != null) return saved
+                return "The brain is unreachable right now (HTTP $code).\n\n${resp.take(200)}"
+            }
+            val j = try { JSONObject(resp) } catch (_: Exception) { JSONObject().put("reply", resp) }
+            val reply = j.optString("reply")
+                .ifEmpty { j.optString("answer") }
+                .ifEmpty { j.optString("text") }
+                .ifEmpty { j.optString("message") }
+            if (reply.isNotBlank()) reply
+            else offlineBrainReply() ?: "The brain replied, but no text came back:\n${resp.take(220)}"
+        } catch (e: Exception) {
+            offlineBrainReply()
+                ?: "I can't reach the brain and no offline copy is saved yet.\n\n(${e.message ?: e.javaClass.simpleName})"
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+}
