@@ -2,24 +2,28 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;background:#0B0E14;color:#eee;font-family:Arial,sans-serif}
-#app{display:flex;height:100%}
-#tools{width:38px;background:#0B0E14;border-right:1px solid #1A2233;display:flex;flex-direction:column;align-items:center;padding-top:8px;z-index:10}
-.tg{width:32px;height:30px;margin-bottom:6px;border-radius:6px;border:1px solid #2A3449;color:#8A93A6;font-size:9px;font-weight:bold;display:flex;align-items:center;justify-content:center;text-align:center}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0B0E14;color:#eee;font-family:Arial,sans-serif}
+body{height:100vh;height:100dvh}
+#app{display:flex;width:100%;height:100%;overflow:hidden}
+#tools{flex:0 0 38px;width:38px;background:#0B0E14;border-right:1px solid #1A2233;display:flex;flex-direction:column;align-items:center;padding-top:8px;z-index:10;overflow-y:auto;overflow-x:hidden}
+.tg{flex:0 0 auto;width:32px;height:30px;margin-bottom:6px;border-radius:6px;border:1px solid #2A3449;color:#8A93A6;font-size:9px;font-weight:bold;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer}
 .tg.on{color:#fff;background:rgba(140,82,255,.35);border-color:#8C52FF}
-#wrap{flex:1;display:flex;flex-direction:column;min-width:0}
-.pane{position:relative;min-height:50px}
-#chart{flex:5;min-height:120px}
-#rsi{flex:1.3;border-top:1px solid #1A2233}
-#vol{flex:1;border-top:1px solid #1A2233}
+#wrap{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;height:100%}
+.pane{position:relative;min-height:0;overflow:hidden}
+#chart{flex:1 1 auto;width:100%;height:100%;min-height:120px}
 #ov{position:absolute;left:0;top:0;pointer-events:none;z-index:3}
-#legend{position:absolute;top:4px;left:8px;z-index:5;font-size:11px;background:rgba(11,14,20,.7);padding:3px 7px;border-radius:4px;pointer-events:none}
-#legend span{margin-right:7px}
-.pl{position:absolute;top:3px;left:8px;z-index:5;font-size:10px;color:#8A93A6;pointer-events:none}
+#legend{position:absolute;top:4px;left:8px;right:72px;z-index:5;font-size:11px;line-height:1.4;background:rgba(11,14,20,.7);padding:3px 7px;border-radius:4px;pointer-events:none;width:fit-content;max-width:calc(100% - 80px)}
+#legend span{margin-right:7px;white-space:nowrap}
 .green{color:#00E676}.red{color:#FF3B5C}.muted{color:#8A93A6}
+@media (max-width:420px){
+  #tools{flex-basis:34px;width:34px}
+  .tg{width:28px;height:28px;font-size:8px;margin-bottom:5px}
+  #legend{font-size:10px;left:4px;padding:2px 5px}
+  #legend span{margin-right:5px}
+}
 </style>
 <script src="lightweight-charts.js" onerror="window.CHART_LIB_ERROR=true;"></script>
 </head>
@@ -44,8 +48,6 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0B0E14;color:#eee;fon
       </div>
       <canvas id="ov"></canvas>
     </div>
-    <div id="rsi" class="pane"><div class="pl">RSI (14) <b id="lg-rsi" style="color:#B388FF">—</b></div></div>
-    <div id="vol" class="pane"><div class="pl">Vol <b id="lg-vol">—</b></div></div>
   </div>
 </div>
 <script>
@@ -53,27 +55,13 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0B0E14;color:#eee;fon
 const $=id=>document.getElementById(id);
 const S={sym:'',key:'',bars:[],smc:null,trade:null,autoTrade:null,rev:0,needFit:false,liveTicks:false,show:{str:true,ob:true,fvg:true,liq:true,pd:true,kill:true,trade:true}};
 const TFL={M1:'1m',M5:'5m',M15:'15m',M30:'30m',H1:'1h',H4:'4h',D1:'1d'};
-const elChart=$('chart'),elRsi=$('rsi'),elVol=$('vol'),cv=$('ov'),ctx=cv.getContext('2d');
-let chart,series,rsiChart,rsiSeries,volChart,volSeries;
+const elChart=$('chart'),cv=$('ov'),ctx=cv.getContext('2d');
+let chart,series;
 
 const num=v=>{if(v==null||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null;};
 function toSec(v){if(v==null)return null;if(typeof v==='string'&&isNaN(Number(v))){const d=Date.parse(v);return isNaN(d)?null:Math.floor(d/1000);}let n=Number(v);if(!Number.isFinite(n))return null;if(n>1e11)n/=1000;return Math.floor(n);}
 function decs(){const s=String(S.sym);return s.includes('JPY')?3:(s.includes('XAU')||s.includes('BTC'))?2:5;}
 const fmt=p=>p==null?'—':Number(p).toFixed(decs());
-
-function calcRSI(closes,period){
-  const out=[];if(closes.length<=period)return out;
-  let g=0,l=0;
-  for(let i=1;i<=period;i++){const d=closes[i]-closes[i-1];if(d>=0)g+=d;else l-=d;}
-  g/=period;l/=period;
-  out.push({time:S.bars[period].time,value:100-100/(1+g/(l||1e-9))});
-  for(let i=period+1;i<closes.length;i++){
-    const d=closes[i]-closes[i-1];
-    g=(g*(period-1)+(d>0?d:0))/period;l=(l*(period-1)+(d<0?-d:0))/period;
-    out.push({time:S.bars[i].time,value:100-100/(1+g/(l||1e-9))});
-  }
-  return out;
-}
 
 function analyse(bars){
   const n=bars.length,L=3;
@@ -176,6 +164,9 @@ function draw(){
   if(!n||!S.smc)return;
   const ts=chart.timeScale();
   let pw=w-chart.priceScale('right').width();if(!(pw>0))pw=w;
+  // plot height = pane height minus the time axis, so overlays never cover the axis labels
+  let tsh=0;try{tsh=ts.height?ts.height():0;}catch(e){tsh=0;}
+  let ph=h-tsh;if(!(ph>0))ph=h;
   const X=i=>ts.logicalToCoordinate(i);
   const Y=p=>series.priceToCoordinate(p);
   const sm=S.smc,sh=S.show;
@@ -202,7 +193,7 @@ function draw(){
     ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();ctx.setLineDash([]);
   }
 
-  ctx.save();ctx.beginPath();ctx.rect(0,0,pw,h);ctx.clip();
+  ctx.save();ctx.beginPath();ctx.rect(0,0,pw,ph);ctx.clip();
 
   if(sh.kill){
     let inLondon = false, inNY = false;
@@ -219,10 +210,10 @@ function draw(){
         const x0 = X(londonStart), x1 = X(i);
         if(x0!=null && x1!=null) {
            ctx.fillStyle = 'rgba(33, 150, 243, 0.08)';
-           ctx.fillRect(x0, 0, x1-x0, h);
+           ctx.fillRect(x0, 0, x1-x0, ph);
            ctx.strokeStyle = 'rgba(33, 150, 243, 0.3)';
            ctx.lineWidth = 1;
-           ctx.beginPath(); ctx.moveTo(x0,0); ctx.lineTo(x0,h); ctx.stroke();
+           ctx.beginPath(); ctx.moveTo(x0,0); ctx.lineTo(x0,ph); ctx.stroke();
            tag('London (11:00-15:00 EAT)', x0+2, 15, '#64B5F6', 'rgba(33, 150, 243, 0.2)', 'left');
         }
         inLondon = false;
@@ -233,10 +224,10 @@ function draw(){
         const x0 = X(nyStart), x1 = X(i);
         if(x0!=null && x1!=null) {
            ctx.fillStyle = 'rgba(255, 179, 0, 0.08)';
-           ctx.fillRect(x0, 0, x1-x0, h);
+           ctx.fillRect(x0, 0, x1-x0, ph);
            ctx.strokeStyle = 'rgba(255, 179, 0, 0.3)';
            ctx.lineWidth = 1;
-           ctx.beginPath(); ctx.moveTo(x0,0); ctx.lineTo(x0,h); ctx.stroke();
+           ctx.beginPath(); ctx.moveTo(x0,0); ctx.lineTo(x0,ph); ctx.stroke();
            tag('NY (16:00-20:00 EAT)', x0+2, 15, '#FFB300', 'rgba(255, 179, 0, 0.2)', 'left');
         }
         inNY = false;
@@ -246,7 +237,7 @@ function draw(){
         const x0 = X(londonStart), x1 = X(n-1);
         if(x0!=null && x1!=null) {
            ctx.fillStyle = 'rgba(33, 150, 243, 0.08)';
-           ctx.fillRect(x0, 0, x1-x0, h);
+           ctx.fillRect(x0, 0, x1-x0, ph);
            tag('London (11:00-15:00 EAT)', x0+2, 15, '#64B5F6', 'rgba(33, 150, 243, 0.2)', 'left');
         }
     }
@@ -254,7 +245,7 @@ function draw(){
         const x0 = X(nyStart), x1 = X(n-1);
         if(x0!=null && x1!=null) {
            ctx.fillStyle = 'rgba(255, 179, 0, 0.08)';
-           ctx.fillRect(x0, 0, x1-x0, h);
+           ctx.fillRect(x0, 0, x1-x0, ph);
            tag('NY (16:00-20:00 EAT)', x0+2, 15, '#FFB300', 'rgba(255, 179, 0, 0.2)', 'left');
         }
     }
@@ -338,7 +329,7 @@ function draw(){
       // avoid overlapping labels: sort by y and push apart
       rt.sort((a,b)=>a.y-b.y);
       for(let k=1;k<rt.length;k++){if(rt[k].y-rt[k-1].y<17)rt[k].y=rt[k-1].y+17;}
-      if(rt.length){const over=rt[rt.length-1].y-(h-10);if(over>0)rt.forEach(r=>{r.y-=over;});}
+      if(rt.length){const over=rt[rt.length-1].y-(ph-10);if(over>0)rt.forEach(r=>{r.y-=over;});}
       rt.forEach(r=>tag(r.text,pw-4,r.y,r.fg,r.bg,'right'));
     }
   }
@@ -365,27 +356,14 @@ function applyRange(){
 
 function init(){
   if(window.CHART_LIB_ERROR||!window.LightweightCharts){$('lg-sym').textContent='Library Missing';return false;}
-  const base=()=>({
+  chart=LightweightCharts.createChart(elChart,{
     layout:{background:{type:'solid',color:'#0B0E14'},textColor:'#8A93A6',fontSize:10},
     grid:{vertLines:{color:'rgba(26,34,51,.5)'},horzLines:{color:'#1A2233'}},
-    rightPriceScale:{borderColor:'#1A2233',minimumWidth:64,autoScale:true},
-    timeScale:{visible:false,borderColor:'#1A2233',timeVisible:true,secondsVisible:false,rightOffset:12}
+    rightPriceScale:{borderColor:'#1A2233',minimumWidth:64,autoScale:true,scaleMargins:{top:0.08,bottom:0.08}},
+    timeScale:{visible:true,borderColor:'#1A2233',timeVisible:true,secondsVisible:false,rightOffset:12},
+    crosshair:{mode:LightweightCharts.CrosshairMode.Normal}
   });
-  chart=LightweightCharts.createChart(elChart,Object.assign(base(),{crosshair:{mode:LightweightCharts.CrosshairMode.Normal}}));
   series=chart.addSeries(LightweightCharts.CandlestickSeries,{upColor:'#00E676',downColor:'#FF3B5C',borderVisible:false,wickUpColor:'#00E676',wickDownColor:'#FF3B5C'});
-  rsiChart=LightweightCharts.createChart(elRsi,base());
-  rsiSeries=rsiChart.addSeries(LightweightCharts.LineSeries,{color:'#B388FF',lineWidth:1.5,priceLineVisible:false});
-  [70,30].forEach(p=>rsiSeries.createPriceLine({price:p,color:'#3A2F5A',lineWidth:1,lineStyle:2,axisLabelVisible:false}));
-  const vo=base();vo.timeScale.visible=true;
-  volChart=LightweightCharts.createChart(elVol,vo);
-  volSeries=volChart.addSeries(LightweightCharts.HistogramSeries,{priceFormat:{type:'volume'},priceLineVisible:false});
-
-  let syncing=false;
-  const link=(src,others)=>src.timeScale().subscribeVisibleLogicalRangeChange(r=>{
-    if(syncing||!r)return;syncing=true;
-    others.forEach(c=>c.timeScale().setVisibleLogicalRange(r));syncing=false;
-  });
-  link(chart,[rsiChart,volChart]);link(rsiChart,[chart,volChart]);link(volChart,[chart,rsiChart]);
 
   chart.subscribeCrosshairMove(p=>{
     const d=p&&p.seriesData?p.seriesData.get(series):null;
@@ -399,8 +377,6 @@ function init(){
   const resize=()=>{
     const w=elChart.clientWidth,h=elChart.clientHeight;if(!w||!h)return;
     chart.applyOptions({width:w,height:h});
-    rsiChart.applyOptions({width:elRsi.clientWidth,height:elRsi.clientHeight});
-    volChart.applyOptions({width:elVol.clientWidth,height:elVol.clientHeight});
     const dpr=window.devicePixelRatio||1;
     cv.style.width=w+'px';cv.style.height=h+'px';
     cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);
@@ -409,6 +385,7 @@ function init(){
     S.rev++;
   };
   window.addEventListener('resize',resize);
+  window.addEventListener('orientationchange',()=>setTimeout(resize,200));
   if(window.ResizeObserver){new ResizeObserver(resize).observe(elChart);}
   setTimeout(resize,100);
 
@@ -477,9 +454,6 @@ window.renderSignal=function(data,key){
 
     chart.priceScale('right').applyOptions({ autoScale: true });
 
-    rsiSeries.setData(calcRSI(bars.map(b=>b.close),14));
-    volSeries.setData(bars.map(b=>({time:b.time,value:b.volume,color:b.close>=b.open?'rgba(0,230,118,.35)':'rgba(255,59,92,.35)'})));
-
     S.smc=analyse(bars);
     S.autoTrade=normTrade(data.signal||data.setup||data.trade);
 
@@ -496,9 +470,6 @@ window.renderSignal=function(data,key){
     $('lg-sym').textContent=S.sym;
     $('lg-tf').textContent=m.timeframe||TFL[tfk]||tfk||'';
     setLegend(bars[bars.length-1]);
-    const rr=calcRSI(bars.map(b=>b.close),14);
-    if(rr.length)$('lg-rsi').textContent=rr[rr.length-1].value.toFixed(1);
-    $('lg-vol').textContent=String(bars[bars.length-1].volume||0);
     S.rev++;
   }catch(e){console.error(e);}
 };
