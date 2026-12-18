@@ -31,6 +31,7 @@ body{height:100vh;height:100dvh}
 <div id="app">
   <div id="tools">
     <div class="tg on" data-k="str">BOS</div>
+    <div class="tg" data-k="int">INT</div>
     <div class="tg on" data-k="ob">OB</div>
     <div class="tg on" data-k="fvg">FVG</div>
     <div class="tg on" data-k="liq">LIQ</div>
@@ -53,7 +54,7 @@ body{height:100vh;height:100dvh}
 <script>
 (function(){
 const $=id=>document.getElementById(id);
-const S={sym:'',key:'',bars:[],smc:null,trade:null,autoTrade:null,rev:0,needFit:false,liveTicks:false,show:{str:true,ob:true,fvg:true,liq:true,pd:true,kill:true,trade:true}};
+const S={sym:'',key:'',bars:[],smc:null,trade:null,autoTrade:null,rev:0,needFit:false,liveTicks:false,tfSec:0,show:{str:true,int:false,ob:true,fvg:true,liq:true,pd:true,kill:true,trade:true}};
 const TFL={M1:'1m',M5:'5m',M15:'15m',M30:'30m',H1:'1h',H4:'4h',D1:'1d'};
 const elChart=$('chart'),cv=$('ov'),ctx=cv.getContext('2d');
 let chart,series;
@@ -63,53 +64,177 @@ function toSec(v){if(v==null)return null;if(typeof v==='string'&&isNaN(Number(v)
 function decs(){const s=String(S.sym);return s.includes('JPY')?3:(s.includes('XAU')||s.includes('BTC'))?2:5;}
 const fmt=p=>p==null?'—':Number(p).toFixed(decs());
 
-function analyse(bars){
-  const n=bars.length,L=3;
-  const o={events:[],obs:[],fvgs:[],liq:[],sweeps:[],range:null};
-  if(n<20)return o;
-  let sum=0,cnt=0;for(let i=Math.max(0,n-50);i<n;i++){sum+=bars[i].high-bars[i].low;cnt++;}
-  const avg=sum/cnt;
-  const swH=[],swL=[];let lastH=null,lastL=null,trend=0;
+/*SMC_ENGINE_START*/
+/* ======================================================================
+   SMC ENGINE (pure functions, no DOM access)
+
+   External structure  : swings with EXT_L candles on each side.
+   Internal structure  : swings with INT_L candles on each side.
+   Both run through the same state machine, `structure()`.
+
+   State machine (per structure level)
+   - trend           : 0 (not established), 1 bullish, -1 bearish.
+   - tgtH / tgtL     : swing high / low whose close-break is a BOS (continuation).
+   - protL / protH   : protected low (bullish) / protected high (bearish).
+                       Only a CLOSE beyond it is a CHoCH. It is set from the leg
+                       that produced the latest break, and it is never moved by
+                       ordinary pullback swings or wick sweeps.
+   - refH / refL     : highest / lowest level already broken by a close. A new
+                       swing only becomes a BOS target if it lies beyond it.
+   Every swing is confirmed only after `L` more candles close (no look-ahead),
+   a pivot that is both a high and a low (outside candle) is rejected, and a
+   break needs a CLOSE strictly beyond the level (equal close is not a break).
+   Only closed candles are analysed (the forming candle is ignored).
+   ====================================================================== */
+const EXT_L=6,INT_L=3,MIN_BARS=20;
+
+function barOk(b){
+  if(!b||typeof b!=='object')return false;
+  const o=b.open,h=b.high,l=b.low,c=b.close;
+  if(!Number.isFinite(o)||!Number.isFinite(h)||!Number.isFinite(l)||!Number.isFinite(c))return false;
+  if(h<l)return false;
+  const e=1e-9*Math.max(1,Math.abs(h));
+  return c<=h+e&&c>=l-e&&o<=h+e&&o>=l-e;
+}
+function badPrefix(bars,n){
+  const c=new Int32Array(n+1);
+  for(let i=0;i<n;i++)c[i+1]=c[i]+(barOk(bars[i])?0:1);
+  return c;
+}
+function isClosed(b,tfSec,nowSec){
+  if(!b)return true;
+  if(b.closed===false)return false;
+  return !(tfSec>0&&nowSec>0&&Number.isFinite(b.time)&&nowSec<b.time+tfSec);
+}
+
+function structure(bars,n,L,bad,scope){
+  const swH=[],swL=[],events=[];
+  let trend=0,confirmed=false,tgtH=null,tgtL=null,refH=null,refL=null,protH=null,protL=null;
+  const lastOf=a=>a.length?a[a.length-1]:null;
+  const lowIn=(a,b)=>{let r=null;for(let k=a;k<=b;k++){if(bad[k+1]-bad[k])continue;if(r===null||bars[k].low<r.price)r={i:k,price:bars[k].low};}return r;};
+  const highIn=(a,b)=>{let r=null;for(let k=a;k<=b;k++){if(bad[k+1]-bad[k])continue;if(r===null||bars[k].high>r.price)r={i:k,price:bars[k].high};}return r;};
+  const push=(type,dir,sw,i)=>events.push({type,dir,i0:sw.i,i1:i,price:sw.price,scope});
+
+  // trend from the swing sequence alone (HH+HL or LH+LL), no label
+  function tryInit(){
+    if(swH.length<2||swL.length<2)return;
+    const h=lastOf(swH),h0=swH[swH.length-2],l=lastOf(swL),l0=swL[swL.length-2];
+    if(h.price>h0.price&&l.price>l0.price){
+      const pl=lowIn(h0.i+1,h.i);
+      if(pl){trend=1;confirmed=true;refH=h0.price;tgtH=h;protL=pl;}
+    }else if(h.price<h0.price&&l.price<l0.price){
+      const ph=highIn(l0.i+1,l.i);
+      if(ph){trend=-1;confirmed=true;refL=l0.price;tgtL=l;protH=ph;}
+    }
+  }
+  function onHigh(s){
+    if(trend===0)tryInit();
+    else if(trend===1&&(refH===null||s.price>refH)&&(tgtH===null||s.price>tgtH.price))tgtH=s;
+  }
+  function onLow(s){
+    if(trend===0)tryInit();
+    else if(trend===-1&&(refL===null||s.price<refL)&&(tgtL===null||s.price<tgtL.price))tgtL=s;
+  }
+
   for(let i=0;i<n;i++){
+    // 1) confirm the pivot that is exactly L candles old (uses candles up to i only)
     const p=i-L;
-    if(p>=L){
-      let isH=true,isL=true;
+    if(p>=L&&bad[i+1]-bad[p-L]===0){
+      const b=bars[p];let isH=true,isL=true;
       for(let k=1;k<=L;k++){
-        if(!(bars[p].high>bars[p-k].high&&bars[p].high>=bars[p+k].high))isH=false;
-        if(!(bars[p].low<bars[p-k].low&&bars[p].low<=bars[p+k].low))isL=false;
+        if(!(b.high>bars[p-k].high&&b.high>=bars[p+k].high))isH=false;
+        if(!(b.low<bars[p-k].low&&b.low<=bars[p+k].low))isL=false;
       }
-      if(isH){lastH={i:p,price:bars[p].high,broken:false};swH.push(lastH);}
-      if(isL){lastL={i:p,price:bars[p].low,broken:false};swL.push(lastL);}
+      if(isH&&!isL){const s={type:'H',i:p,price:b.high,conf:i,broken:false};swH.push(s);onHigh(s);}
+      else if(isL&&!isH){const s={type:'L',i:p,price:b.low,conf:i,broken:false};swL.push(s);onLow(s);}
+      // isH&&isL = outside candle: ambiguous order, rejected
     }
-    const b=bars[i];
-    if(lastH&&!lastH.broken&&b.close>lastH.price){
-      lastH.broken=true;
-      const type=trend===-1?'CHoCH':'BOS';trend=1;
-      o.events.push({type,dir:1,i0:lastH.i,i1:i,price:lastH.price});
-      let m=-1,lo=Infinity;
-      for(let k=lastH.i;k<i;k++){if(bars[k].low<lo){lo=bars[k].low;m=k;}}
-      if(m>=0){
-        let end=n-1,mit=false;
-        for(let j=i+1;j<n;j++){if(bars[j].close<bars[m].low){end=j;mit=true;break;}}
-        o.obs.push({dir:1,i0:m,i1:end,top:bars[m].high,bot:bars[m].low,mit});
+    // 2) evaluate the CLOSE of candle i
+    if(bad[i+1]-bad[i])continue;
+    const c=bars[i].close;
+    if(trend===0){
+      const h=lastOf(swH),l=lastOf(swL);
+      const up=h!==null&&!h.broken&&c>h.price,dn=l!==null&&!l.broken&&c<l.price;
+      if(up&&!dn){h.broken=true;refH=h.price;tgtH=null;protL=lowIn(h.i+1,i);trend=1;confirmed=false;}
+      else if(dn&&!up){l.broken=true;refL=l.price;tgtL=null;protH=highIn(l.i+1,i);trend=-1;confirmed=false;}
+    }else if(trend===1){
+      const choch=protL!==null&&c<protL.price,bos=tgtH!==null&&c>tgtH.price;
+      if(choch&&bos){/* contradictory levels: ambiguous, no event */}
+      else if(choch){
+        push('CHoCH',-1,protL,i);
+        const origin=highIn(protL.i+1,i);
+        trend=-1;confirmed=false;refL=protL.price;tgtL=null;protH=origin;protL=null;tgtH=null;refH=null;
+      }else if(bos){
+        push('BOS',1,tgtH,i);
+        const cand=lowIn(tgtH.i+1,i);
+        if(cand&&(protL===null||cand.price>=protL.price))protL=cand;
+        refH=tgtH.price;tgtH=null;confirmed=true;
       }
-    }
-    if(lastL&&!lastL.broken&&b.close<lastL.price){
-      lastL.broken=true;
-      const type=trend===1?'CHoCH':'BOS';trend=-1;
-      o.events.push({type,dir:-1,i0:lastL.i,i1:i,price:lastL.price});
-      let m=-1,hi=-Infinity;
-      for(let k=lastL.i;k<i;k++){if(bars[k].high>hi){hi=bars[k].high;m=k;}}
-      if(m>=0){
-        let end=n-1,mit=false;
-        for(let j=i+1;j<n;j++){if(bars[j].close>bars[m].high){end=j;mit=true;break;}}
-        o.obs.push({dir:-1,i0:m,i1:end,top:bars[m].high,bot:bars[m].low,mit});
+    }else{
+      const choch=protH!==null&&c>protH.price,bos=tgtL!==null&&c<tgtL.price;
+      if(choch&&bos){/* ambiguous */}
+      else if(choch){
+        push('CHoCH',1,protH,i);
+        const origin=lowIn(protH.i+1,i);
+        trend=1;confirmed=false;refH=protH.price;tgtH=null;protL=origin;protH=null;tgtL=null;refL=null;
+      }else if(bos){
+        push('BOS',-1,tgtL,i);
+        const cand=highIn(tgtL.i+1,i);
+        if(cand&&(protH===null||cand.price<=protH.price))protH=cand;
+        refL=tgtL.price;tgtL=null;confirmed=true;
       }
     }
   }
+  return {swH,swL,events,trend,confirmed,protH,protL};
+}
+
+// Order block = extreme candle between the broken swing and the breaking candle.
+function buildObs(bars,n,events){
+  const obs=[];
+  events.forEach(e=>{
+    let m=-1;
+    if(e.dir===1){let lo=Infinity;for(let k=e.i0;k<e.i1;k++){if(bars[k].low<lo){lo=bars[k].low;m=k;}}}
+    else{let hi=-Infinity;for(let k=e.i0;k<e.i1;k++){if(bars[k].high>hi){hi=bars[k].high;m=k;}}}
+    if(m<0)return;
+    let end=n-1,mit=false;
+    for(let j=e.i1+1;j<n;j++){
+      if(e.dir===1?bars[j].close<bars[m].low:bars[j].close>bars[m].high){end=j;mit=true;break;}
+    }
+    obs.push({dir:e.dir,i0:m,i1:end,top:bars[m].high,bot:bars[m].low,mit});
+  });
+  return obs;
+}
+
+function analyse(bars,opts){
+  opts=opts||{};
+  const o={events:[],ievents:[],obs:[],fvgs:[],liq:[],sweeps:[],range:null,trend:'neutral',state:'none',protH:null,protL:null};
+  if(!Array.isArray(bars))return o;
+  const n=bars.length,L=INT_L;
+  if(n<MIN_BARS)return o;
+
+  // structure only sees closed candles; the forming candle can still repaint
+  let nc=n;
+  if(nc>0&&!isClosed(bars[nc-1],opts.tfSec,opts.nowSec))nc--;
+  const bad=badPrefix(bars,n);
+  const ext=structure(bars,nc,EXT_L,bad,'external');
+  const int=structure(bars,nc,INT_L,bad,'internal');
+
+  o.events=ext.events;
+  o.ievents=int.events.filter(x=>!ext.events.some(e=>e.i1===x.i1&&e.dir===x.dir));
+  o.trend=ext.trend===1?'bullish':ext.trend===-1?'bearish':'neutral';
+  o.state=ext.trend===0?'none':(ext.confirmed?'established':'transition');
+  o.protH=ext.protH;o.protL=ext.protL;
+  o.obs=buildObs(bars,n,ext.events);
+
+  let sum=0,cnt=0;
+  for(let i=Math.max(0,n-50);i<n;i++){if(barOk(bars[i])){sum+=bars[i].high-bars[i].low;cnt++;}}
+  if(!cnt)return o;
+  const avg=sum/cnt;
+
   const minGap=avg*0.1;
   for(let i=2;i<n;i++){
     const a=bars[i-2],c=bars[i];
+    if(!a||!c)continue;
     if(c.low-a.high>minGap){
       let end=n-1,mit=false;for(let j=i+1;j<n;j++){if(bars[j].low<=a.high){end=j;mit=true;break;}}
       o.fvgs.push({dir:1,i0:i-2,i1:end,top:c.low,bot:a.high,mit});
@@ -134,14 +259,15 @@ function analyse(bars){
       }
     });
   };
-  scan(swH,'H');scan(swL,'L');
+  scan(int.swH,'H');scan(int.swL,'L');
   o.liq=o.liq.slice(-5);
   o.sweeps.sort((a,b)=>a.i-b.i);o.sweeps=o.sweeps.slice(-3);
   const N=Math.min(n,100);let hi=-Infinity,lo=Infinity;
-  for(let i=n-N;i<n;i++){if(bars[i].high>hi)hi=bars[i].high;if(bars[i].low<lo)lo=bars[i].low;}
-  o.range={i0:n-N,hi,lo,eq:(hi+lo)/2};
+  for(let i=n-N;i<n;i++){if(!bars[i])continue;if(bars[i].high>hi)hi=bars[i].high;if(bars[i].low<lo)lo=bars[i].low;}
+  if(Number.isFinite(hi)&&Number.isFinite(lo))o.range={i0:n-N,hi,lo,eq:(hi+lo)/2};
   return o;
 }
+/*SMC_ENGINE_END*/
 
 function normTrade(o){
   if(!o||typeof o!=='object')return null;
@@ -289,6 +415,10 @@ function draw(){
     });
   }
   if(sh.str){
+    // protected swing (the level whose CLOSE-break would be a CHoCH)
+    if(sm.protL){const x0=X(sm.protL.i),y=Y(sm.protL.price);if(x0!=null&&y!=null){hline(x0,pw,sm.protL.price,'rgba(0,230,118,.55)',[2,3],1);tag('Protected Low',Math.max(x0,0)+4,y+9,'#7DF0B5',null,'left');}}
+    if(sm.protH){const x0=X(sm.protH.i),y=Y(sm.protH.price);if(x0!=null&&y!=null){hline(x0,pw,sm.protH.price,'rgba(255,59,92,.55)',[2,3],1);tag('Protected High',Math.max(x0,0)+4,y-9,'#FF9AAE',null,'left');}}
+    // external structure
     sm.events.slice(-6).forEach(e=>{
       const x0=X(e.i0),x1=X(e.i1),y=Y(e.price);if(x0==null||x1==null||y==null)return;
       const col=e.type==='CHoCH'?'#FFB300':'#DDE3F0';
@@ -296,6 +426,14 @@ function draw(){
       ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();
       ctx.beginPath();ctx.moveTo(x1,y);ctx.lineTo(x1-6,y-3);ctx.lineTo(x1-6,y+3);ctx.closePath();ctx.fill();
       tag(e.type,(x0+x1)/2,y+(e.dir>0?-9:9),col,'rgba(11,14,20,.8)','center');
+    });
+  }
+  if(sh.int&&sm.ievents){
+    // internal structure: thin dotted grey, small "i" labels
+    sm.ievents.slice(-4).forEach(e=>{
+      const x0=X(e.i0),x1=X(e.i1),y=Y(e.price);if(x0==null||x1==null||y==null)return;
+      hline(x0,x1,e.price,'rgba(138,147,166,.8)',[2,3],1);
+      tag('i'+e.type,(x0+x1)/2,y+(e.dir>0?-8:8),'#8A93A6',null,'center');
     });
   }
 
@@ -440,7 +578,7 @@ window.renderSignal=function(data,key){
       const t=toSec(c.time!=null?c.time:(c.openTime!=null?c.openTime:c.t));if(!t)return;
       const o=num(c.open),h=num(c.high),l=num(c.low),cl=num(c.close);
       if(o==null||h==null||l==null||cl==null)return;
-      map.set(t,{time:t,open:o,high:h,low:l,close:cl,volume:num(c.volume)||num(c.tickVolume)||num(c.tick_volume)||0});
+      map.set(t,{time:t,open:o,high:h,low:l,close:cl,closed:c.closed!==false,volume:num(c.volume)||num(c.tickVolume)||num(c.tick_volume)||0});
     });
     const bars=Array.from(map.values()).sort((a,b)=>a.time-b.time);
     if(!bars.length)return;
@@ -449,12 +587,15 @@ window.renderSignal=function(data,key){
     const d=decs();
     series.applyOptions({priceFormat:{type:'price',precision:d,minMove:1/Math.pow(10,d)}});
 
+    const tfk=(key||'').split('|')[1];
+    S.tfSec=({M1:60,M5:300,M15:900,M30:1800,H1:3600,H4:14400,D1:86400})[tfk]||0;
+
     S.bars=bars;
     series.setData(bars);
 
     chart.priceScale('right').applyOptions({ autoScale: true });
 
-    S.smc=analyse(bars);
+    S.smc=analyse(bars,{tfSec:S.tfSec,nowSec:Math.floor(Date.now()/1000)});
     S.autoTrade=normTrade(data.signal||data.setup||data.trade);
 
     if(key!==S.key){
@@ -465,8 +606,6 @@ window.renderSignal=function(data,key){
     // Fit only when the chart actually has a size (it may be hidden on another tab).
     if(S.needFit&&elChart.clientWidth>0&&elChart.clientHeight>0)applyRange();
 
-    const tfk=(key||'').split('|')[1];
-    S.tfSec=({M1:60,M5:300,M15:900,M30:1800,H1:3600,H4:14400,D1:86400})[tfk]||0;
     $('lg-sym').textContent=S.sym;
     $('lg-tf').textContent=m.timeframe||TFL[tfk]||tfk||'';
     setLegend(bars[bars.length-1]);
